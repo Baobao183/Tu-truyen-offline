@@ -3,7 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0" />
-  <title>Tủ Truyện Offline — Bến Mộng</title>
+  <meta name="robots" content="noindex, nofollow" />
+  <title>Tủ Truyện Offline</title>
   <style>
     :root {
       --navy: #183653;
@@ -481,6 +482,7 @@ const DB_VERSION = 1;
 const TYPE_LABELS = { comic: 'Truyện tranh', novel: 'Tiểu thuyết' };
 const SESSION_KEY = 'offline_manga_session_state';
 const RELOAD_KEY = 'offline_manga_reload_state';
+const SCROLL_MAP_KEY = 'offline_manga_scroll_map';
 
 // [START AUTO_COMPRESS]
 const UPLOAD_WEBP_QUALITY = 0.85;
@@ -521,7 +523,7 @@ async function lightCompressWebp(file) {
 }
 // [END AUTO_COMPRESS]
 
-let db, isBusy = false, isHandlingPopState = false;
+let db, isBusy = false, isHandlingPopState = false, scrollSaveTimer = null;
 let currentMangaId = null, currentChapId = null, currentMangaType = 'comic', currentMangaName = '';
 let currentViewName = 'libraryView', lastScrollY = 0, activeUrls = [];
 let filterType = 'all', searchOpen = false, chapSearchOpen = false;
@@ -537,11 +539,51 @@ function escapeHtml(s = '') { return String(s).replace(/[&<>"']/g, m => ({ '&': 
 function yieldFrame() { return new Promise(r => setTimeout(r, 15)); }
 function revokeActiveUrls() { activeUrls.forEach(u => URL.revokeObjectURL(u)); activeUrls = []; }
 
+function currentScrollKey() {
+  if (currentViewName === 'readerView' && currentMangaId && currentChapId) return `reader:${currentMangaId}:${currentChapId}`;
+  if (currentViewName === 'mangaDetailView' && currentMangaId) return `detail:${currentMangaId}`;
+  return 'library';
+}
+function loadScrollMap() {
+  try { return JSON.parse(sessionStorage.getItem(SCROLL_MAP_KEY) || '{}') || {}; } catch (_) { return {}; }
+}
+function saveScrollPosition(y = window.scrollY) {
+  const key = currentScrollKey();
+  const map = loadScrollMap();
+  map[key] = Math.max(0, Math.round(y || 0));
+  const keys = Object.keys(map);
+  if (keys.length > 80) delete map[keys[0]];
+  try { sessionStorage.setItem(SCROLL_MAP_KEY, JSON.stringify(map)); } catch (_) {}
+  saveSessionState(
+    currentViewName === 'readerView' ? 'reader' : (currentViewName === 'mangaDetailView' ? 'detail' : 'library'),
+    currentMangaId || '',
+    currentChapId || ''
+  );
+}
+function restoreScrollPosition(targetY, images = []) {
+  const y = Math.max(0, Number(targetY) || 0);
+  if (!y) { window.scrollTo(0, 0); return; }
+  const apply = () => window.scrollTo(0, y);
+  requestAnimationFrame(() => {
+    apply();
+    setTimeout(apply, 120);
+  });
+  if (images.length) {
+    Promise.all(images.map(img => img.complete ? Promise.resolve() : new Promise(res => {
+      img.addEventListener('load', res, { once: true });
+      img.addEventListener('error', res, { once: true });
+    }))).then(() => {
+      requestAnimationFrame(apply);
+    });
+  }
+}
+
 function canMutateHistory() {
   return location.protocol === 'https:' || location.protocol === 'http:';
 }
 function saveSessionState(view, mangaId = '', chapId = '') {
-  const payload = JSON.stringify({ view, mangaId, chapId, ts: Date.now() });
+  const scrollY = Math.max(0, Math.round(window.scrollY || 0));
+  const payload = JSON.stringify({ view, mangaId, chapId, scrollY, ts: Date.now() });
   try { sessionStorage.setItem(SESSION_KEY, payload); } catch (_) {}
   try { localStorage.setItem(RELOAD_KEY, payload); } catch (_) {}
 }
@@ -699,12 +741,18 @@ function setView(viewName, title, showBack = false) {
 }
 
 window.addEventListener('scroll', () => {
-  if (currentViewName !== 'readerView') return;
-  const header = document.getElementById('mainHeader');
   const y = window.scrollY;
-  if (y <= 24) header.classList.remove('reader-hidden');
-  else if (y > lastScrollY + 8) header.classList.add('reader-hidden');
+  if (currentViewName === 'readerView') {
+    const header = document.getElementById('mainHeader');
+    if (y <= 24) header.classList.remove('reader-hidden');
+    else if (y > lastScrollY + 8) header.classList.add('reader-hidden');
+  }
+  lastScrollY = y;
+  clearTimeout(scrollSaveTimer);
+  scrollSaveTimer = setTimeout(() => saveScrollPosition(y), 180);
 }, { passive: true });
+
+window.addEventListener('pagehide', () => saveScrollPosition(window.scrollY));
 
 function setFilterType(t) {
   filterType = t;
@@ -810,7 +858,7 @@ async function getFirstComicCoverBlob(mangaId) {
   return first?.images?.[0] || null;
 }
 
-async function renderLibrary(skipPush = false) {
+async function renderLibrary(skipPush = false, restoreScrollY = 0) {
   revokeActiveUrls();
   currentMangaId = null; currentChapId = null; currentMangaName = '';
   setView('libraryView', 'Tủ Truyện Offline', false);
@@ -849,6 +897,7 @@ async function renderLibrary(skipPush = false) {
     card.addEventListener('click', () => openMangaDetail(m.id));
     grid.appendChild(card);
   }
+  restoreScrollPosition(restoreScrollY || loadScrollMap()['library'] || 0);
   scheduleStorageEstimate();
 }
 
@@ -866,7 +915,7 @@ async function confirmDeleteCurrentManga() {
   renderLibrary(true);
 }
 
-async function openMangaDetail(mangaId, skipPush = false) {
+async function openMangaDetail(mangaId, skipPush = false, restoreScrollY = 0) {
   revokeActiveUrls();
   currentMangaId = mangaId; currentChapId = null;
   const manga = await promisifyReq(txStore('mangas').get(mangaId));
@@ -902,6 +951,7 @@ async function openMangaDetail(mangaId, skipPush = false) {
   document.getElementById('chapSearchInput').value = '';
   setView('mangaDetailView', manga.name, true);
   await renderChapList(mangaId);
+  restoreScrollPosition(restoreScrollY || loadScrollMap()[`detail:${mangaId}`] || 0);
 }
 
 function toggleChapFullscreen() {
@@ -1066,7 +1116,7 @@ document.getElementById('flipSortBtn').addEventListener('click', () => {
   if (currentMangaId) renderChapList(currentMangaId);
 });
 
-async function openReader(mangaId, chapId, skipPush = false) {
+async function openReader(mangaId, chapId, skipPush = false, restoreScrollY = 0) {
   revokeActiveUrls();
   currentMangaId = mangaId; currentChapId = chapId;
   const manga = await promisifyReq(txStore('mangas').get(mangaId));
@@ -1082,6 +1132,7 @@ async function openReader(mangaId, chapId, skipPush = false) {
   setView('readerView', `${manga.name} • ${chap.title}`, true);
 
   const container = document.getElementById('readerContent');
+  const renderedImgs = [];
   if (currentMangaType === 'novel') {
     const paras = String(chap.content || '').replace(/\r\n?/g, '\n').split('\n').map(l => l.trim()).filter(Boolean);
     container.innerHTML = `<article class="reader-text-wrap theme-${readerTheme}" onclick="toggleReaderHeader()"><div id="novelBody" style="font-size:${readerFontSize}px;">${(paras.length ? paras.map(p => `<p class="novel-para">${escapeHtml(p)}</p>`) : ['<p class="novel-para">(Chưa có nội dung.)</p>']).join('')}</div></article>`;
@@ -1095,6 +1146,7 @@ async function openReader(mangaId, chapId, skipPush = false) {
       const img = document.createElement('img');
       img.src = url; img.loading = 'eager'; img.decoding = 'async';
       strip.appendChild(img);
+      renderedImgs.push(img);
     });
     container.innerHTML = '';
     container.appendChild(strip);
@@ -1107,6 +1159,8 @@ async function openReader(mangaId, chapId, skipPush = false) {
   prevBtn.onclick = () => { if (idx > 0) openReader(mangaId, orderedChaps[idx - 1].id); };
   nextBtn.disabled = idx >= orderedChaps.length - 1;
   nextBtn.onclick = () => { if (idx < orderedChaps.length - 1) openReader(mangaId, orderedChaps[idx + 1].id); };
+
+  restoreScrollPosition(restoreScrollY || loadScrollMap()[`reader:${mangaId}:${chapId}`] || 0, renderedImgs);
 }
 
 function toggleReaderHeader() { document.getElementById('mainHeader').classList.toggle('reader-hidden'); }
@@ -1207,7 +1261,6 @@ document.getElementById('backBtn').addEventListener('click', () => {
 
 async function bootApp() {
   await openDB();
-  replaceNavState('library', '', '');
 
   let saved = null;
   try { saved = JSON.parse(sessionStorage.getItem(SESSION_KEY) || 'null'); } catch (_) {}
@@ -1218,16 +1271,20 @@ async function bootApp() {
     } catch (_) {}
   }
 
+  const savedScroll = Number(saved?.scrollY || 0);
+
   if (saved?.view === 'reader' && saved.mangaId && saved.chapId) {
-    pushNavState('detail', saved.mangaId, '');
-    await openReader(saved.mangaId, saved.chapId, true);
+    replaceNavState('reader', saved.mangaId, saved.chapId);
+    await openReader(saved.mangaId, saved.chapId, true, savedScroll);
     return;
   }
   if (saved?.view === 'detail' && saved.mangaId) {
-    await openMangaDetail(saved.mangaId, true);
+    replaceNavState('detail', saved.mangaId, '');
+    await openMangaDetail(saved.mangaId, true, savedScroll);
     return;
   }
-  await renderLibrary(true);
+  replaceNavState('library', '', '');
+  await renderLibrary(true, savedScroll);
 }
 
 bootApp();
