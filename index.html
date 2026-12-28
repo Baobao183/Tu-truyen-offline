@@ -271,7 +271,7 @@
     .detail-title { margin-top: 12px; font-size: 1.25rem; font-weight: 800; color: var(--navy); line-height: 1.25; }
     .detail-desc { margin-top: 6px; font-size: 0.88rem; color: var(--muted); white-space: pre-line; }
     .detail-bottom { margin-top: 10px; display: flex; justify-content: flex-end; }
-    .detail-size { font-size: 0.78rem; color: var(--muted); font-weight: 600; }
+    .detail-size { font-size: 10px; color: var(--muted); font-weight: 600; }
 
     .chap-toolbar {
       display: flex;
@@ -1005,7 +1005,7 @@ async function openMangaDetail(mangaId, skipPush = false, restoreScrollY = 0) {
       </div>
       <div class="detail-title">${escapeHtml(manga.name)}</div>
       <div class="detail-desc">${escapeHtml(manga.description || 'Chưa có mô tả.')}</div>
-      <div class="detail-bottom"><span class="detail-size">Dung lượng: ${formatBytes(totalBytes)}</span></div>
+      <div class="detail-bottom"><span class="detail-size">${formatBytes(totalBytes)}</span></div>
     </div>
   `;
 
