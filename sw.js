@@ -1,4 +1,4 @@
-const CACHE_NAME = 'tu-truyen-offline-v5';
+const CACHE_NAME = 'tu-truyen-offline-v6';
 const ASSETS = ['./', './index.html'];
 
 self.addEventListener('install', (event) => {
